@@ -10,8 +10,18 @@ import { TABLE } from "./physics.js";
 
 const PIXEL = 3; // downscale factor for the chunky 8-bit look
 
-// physics (x, y) -> world (x, z); z = 170 - y so the drain end is near the camera
-const toWorld = (x, y) => ({ x, z: 170 - y });
+// physics (x, y) -> world (x, z); z = TABLE.length/2 - y so the drain end is
+// near the camera and the table is centred on the origin.
+const toWorld = (x, y) => ({ x, z: TABLE.length / 2 - y });
+
+// The camera sits on a fixed pitch and we solve for the distance that makes
+// the whole table fit the viewport. A steeper pitch than the old ~38° means
+// the playfield reads as a surface you can see across, instead of a thin
+// foreshortened band — which is what wasted the portrait phone's height.
+const CAM_FOV = 54;
+const CAM_PITCH = (63 * Math.PI) / 180; // degrees below horizontal
+const CAM_MARGIN = 0.95; // leave a small breathing room around the table
+const TABLE_PAD = 6; // world units of padding counted as "table"
 
 export class Renderer {
   constructor(canvas) {
@@ -21,11 +31,11 @@ export class Renderer {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x05010f);
-    this.scene.fog = new THREE.Fog(0x05010f, 420, 780);
+    // Fog only fades the far starfield/grid; the table itself sits well
+    // inside the near plane of the fog at the new framing distance.
+    this.scene.fog = new THREE.Fog(0x05010f, 900, 1900);
 
-    this.camera = new THREE.PerspectiveCamera(52, 1, 1, 1400);
-    this.camera.position.set(0, 300, 360);
-    this.camera.lookAt(0, 0, -30);
+    this.camera = new THREE.PerspectiveCamera(CAM_FOV, 1, 1, 4000);
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
@@ -166,6 +176,63 @@ export class Renderer {
       return pivot;
     });
 
+    // Static posts: short glowing pegs the ball ricochets off
+    this.meshes.posts = physics.posts.map((p) => {
+      const mesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(p.r, p.r, 13, 10),
+        this._mat(0x00ff88),
+      );
+      const pos = toWorld(p.x, p.y);
+      mesh.position.set(pos.x, 6.5, pos.z);
+      this.scene.add(mesh);
+      return mesh;
+    });
+
+    // Rollover lanes: flat glowing pads set into the playfield
+    this.meshes.lanes = physics.lanes.map((lane) => {
+      const mesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(lane.r, lane.r, 2, 18),
+        this._mat(lane.lit ? 0xffff00 : 0x2a1550),
+      );
+      const pos = toWorld(lane.x, lane.y);
+      mesh.position.set(pos.x, 1, pos.z);
+      this.scene.add(mesh);
+      return mesh;
+    });
+
+    // Spinner: a hub with four blades, spun by the ball passing through
+    {
+      const g = new THREE.Group();
+      const hub = new THREE.Mesh(
+        new THREE.CylinderGeometry(3, 3, 5, 10),
+        this._mat(0xff00ff),
+      );
+      hub.position.y = 2.5;
+      g.add(hub);
+      for (let i = 0; i < 4; i++) {
+        const theta = (i * Math.PI) / 2;
+        const blade = new THREE.Mesh(
+          new THREE.BoxGeometry(19, 2, 3),
+          this._mat(0xff00ff),
+        );
+        // Offset so each blade runs from the hub outward, then swing it to
+        // its angle. rotation.y is applied about the blade's own centre, so
+        // pushing it half its length along +X first puts its inner tip on the
+        // hub and its outer tip at the rim.
+        blade.position.set(
+          (19 / 2) * Math.cos(theta),
+          2.5,
+          -(19 / 2) * Math.sin(theta),
+        );
+        blade.rotation.y = theta;
+        g.add(blade);
+      }
+      const pos = toWorld(physics.spinner.x, physics.spinner.y);
+      g.position.set(pos.x, 4, pos.z);
+      this.scene.add(g);
+      this.meshes.spinner = g;
+    }
+
     // Ball
     const ball = new THREE.Mesh(
       new THREE.SphereGeometry(TABLE.ballRadius, 10, 8),
@@ -215,6 +282,31 @@ export class Renderer {
       this.meshes.targets[i].material.color.setHex(t.lit ? 0xffff00 : 0x331a00);
     });
 
+    // Posts flash white when the ball strikes them
+    physics.posts.forEach((p, i) => {
+      if (p.flash > 0) p.flash = Math.max(0, p.flash - dt);
+      this.meshes.posts[i].material.color.setHex(p.flash > 0 ? 0xffffff : 0x00ff88);
+    });
+
+    // Rollover lanes glow once lit
+    physics.lanes.forEach((lane, i) => {
+      if (lane.flash > 0) lane.flash = Math.max(0, lane.flash - dt);
+      this.meshes.lanes[i].material.color.setHex(
+        lane.lit ? 0xffff00 : 0x2a1550,
+      );
+    });
+
+    // Spinner: spin down after a hit and rotate the wheel
+    const s = physics.spinner;
+    s.angle += s.spin * dt;
+    s.spin *= Math.max(0, 1 - 1.6 * dt);
+    if (s.flash > 0) s.flash = Math.max(0, s.flash - dt);
+    this.meshes.spinner.rotation.y = s.angle;
+    const spinnerColor = s.flash > 0 ? 0xffffff : 0xff00ff;
+    this.meshes.spinner.children.forEach((c) =>
+      c.material.color.setHex(spinnerColor),
+    );
+
     // Plunger pulls back while charging (visual only; power passed in)
     if (this._charge !== undefined) {
       this.meshes.plunger.position.z = toWorld(88, 12).z + this._charge * 14;
@@ -223,6 +315,55 @@ export class Renderer {
 
   setCharge(power) {
     this._charge = power;
+  }
+
+  // Place the camera on the fixed pitch, at the closest distance from which
+  // the whole table (plus a little padding) fits inside the viewport. Solving
+  // this per-resize means the playfield always fills the screen instead of
+  // being letterboxed into a thin band on tall phones.
+  _frameTable() {
+    const hw = TABLE.width / 2 + TABLE_PAD;
+    const hl = TABLE.length / 2 + TABLE_PAD;
+    const corners = [];
+    for (const x of [-hw, hw]) {
+      for (const z of [-hl, hl]) {
+        for (const y of [0, 26]) corners.push(new THREE.Vector3(x, y, z));
+      }
+    }
+    const look = new THREE.Vector3(0, 8, 0);
+    const v = new THREE.Vector3();
+    const extentAt = (D) => {
+      this.camera.position.set(
+        0,
+        look.y + D * Math.sin(CAM_PITCH),
+        look.z + D * Math.cos(CAM_PITCH),
+      );
+      this.camera.lookAt(look);
+      this.camera.updateMatrixWorld();
+      let minX = 9;
+      let maxX = -9;
+      let minY = 9;
+      let maxY = -9;
+      for (const c of corners) {
+        v.copy(c).project(this.camera);
+        if (v.x < minX) minX = v.x;
+        if (v.x > maxX) maxX = v.x;
+        if (v.y < minY) minY = v.y;
+        if (v.y > maxY) maxY = v.y;
+      }
+      return { w: (maxX - minX) / 2, h: (maxY - minY) / 2 };
+    };
+
+    let lo = 120;
+    let hi = 4000;
+    for (let i = 0; i < 60; i++) {
+      const mid = (lo + hi) / 2;
+      const e = extentAt(mid);
+      if (e.w <= CAM_MARGIN && e.h <= CAM_MARGIN) hi = mid;
+      else lo = mid;
+    }
+    extentAt(hi);
+    this.camera.updateProjectionMatrix();
   }
 
   resize() {
@@ -235,12 +376,8 @@ export class Renderer {
     this.canvas.style.width = w + "px";
     this.canvas.style.height = h + "px";
     this.camera.aspect = w / h;
-    // Pull the camera back on narrow (portrait) screens so the wide table
-    // still fits horizontally.
-    const narrow = w / h < 1;
-    this.camera.position.set(0, narrow ? 340 : 300, narrow ? 470 : 360);
-    this.camera.lookAt(0, 0, -30);
-    this.camera.updateProjectionMatrix();
+    this.camera.fov = CAM_FOV;
+    this._frameTable();
   }
 
   render() {

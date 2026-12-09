@@ -73,6 +73,37 @@ function makeBumpers() {
   ];
 }
 
+// Static round posts. The ball can never balance on a post (gravity rolls it
+// off the curved top), so they're safe to scatter around the playfield.
+function makePosts() {
+  return [
+    { x: -72, y: 176, r: 5, e: 0.7, flash: 0, score: 25 },
+    { x: 50, y: 186, r: 5, e: 0.7, flash: 0, score: 25 },
+    { x: -26, y: 128, r: 5, e: 0.7, flash: 0, score: 25 },
+    { x: 34, y: 134, r: 5, e: 0.7, flash: 0, score: 25 },
+  ];
+}
+
+// Rollover lanes: flat sensor bands near the top of the playfield. The ball
+// rolls over them and they light up; no collision, so they can't trap it.
+// Light all of them for a bonus, then they reset.
+function makeLanes() {
+  return [-46, 0, 46].map((x, i) => ({
+    x,
+    y: 233,
+    r: 13,
+    lit: false,
+    flash: 0,
+    index: i,
+  }));
+}
+
+// Spinner: a wheel the ball spins through. Sensor only (no solid collision)
+// so the ball is never caught on it; it just scores and the wheel spins.
+function makeSpinner() {
+  return { x: 62, y: 202, r: 11, angle: 0, spin: 0, flash: 0, wasIn: false };
+}
+
 function makeTargets() {
   // Row of 5 drop targets across the upper playfield (kept clear of the orbit
   // ramp, which sweeps above this band).
@@ -131,6 +162,9 @@ export class Physics {
     this.walls = makeWalls();
     this.targets = makeTargets();
     this.bumpers = makeBumpers();
+    this.posts = makePosts();
+    this.lanes = makeLanes();
+    this.spinner = makeSpinner();
     this.flippers = makeFlippers();
     this.ball = { x: 88, y: 34, vx: 0, vy: 0 };
     this.ballInLane = true;
@@ -211,7 +245,10 @@ export class Physics {
     this.collideWalls();
     this.collideTargets();
     this.collideBumpers();
+    this.collidePosts();
     this.collideFlippers();
+    this.checkLanes();
+    this.checkSpinner();
 
     // Ball fell back down the launch lane: snap it onto the plunger
     if (!this.ballInLane && b.x > 78 && b.y < 33) {
@@ -312,6 +349,65 @@ export class Physics {
       bp.flash = 0.25;
       this.events.push({ type: "bumper", score: bp.score, x: bp.x, y: bp.y });
     }
+  }
+
+  // Posts are solid but passive: the ball bounces off them with restitution
+  // and keeps its momentum, unlike a bumper which re-kicks at a fixed speed.
+  collidePosts() {
+    const b = this.ball;
+    for (const p of this.posts) {
+      let nx = b.x - p.x;
+      let ny = b.y - p.y;
+      const dist = Math.hypot(nx, ny);
+      const minDist = TABLE.ballRadius + p.r;
+      if (dist >= minDist || dist === 0) continue;
+      nx /= dist;
+      ny /= dist;
+      b.x = p.x + nx * minDist;
+      b.y = p.y + ny * minDist;
+      const vn = b.vx * nx + b.vy * ny;
+      if (vn < 0) {
+        b.vx -= (1 + p.e) * vn * nx;
+        b.vy -= (1 + p.e) * vn * ny;
+        p.flash = 0.2;
+        this.events.push({ type: "post", score: p.score, x: p.x, y: p.y });
+      }
+    }
+  }
+
+  // Rollover lanes are sensors: the ball rolls straight over them. Only an
+  // unlit lane fires, so one pass lights it once.
+  checkLanes() {
+    const b = this.ball;
+    for (const lane of this.lanes) {
+      if (lane.lit) continue;
+      const dist = Math.hypot(b.x - lane.x, b.y - lane.y);
+      if (dist < lane.r) {
+        lane.lit = true;
+        lane.flash = 0.35;
+        this.events.push({
+          type: "lane",
+          score: 150,
+          x: lane.x,
+          y: lane.y,
+          index: lane.index,
+        });
+      }
+    }
+  }
+
+  // Spinner is a sensor too. It fires on entry (not every substep) so a single
+  // pass scores once, then the wheel keeps spinning down on its own.
+  checkSpinner() {
+    const b = this.ball;
+    const s = this.spinner;
+    const inside = Math.hypot(b.x - s.x, b.y - s.y) < s.r;
+    if (inside && !s.wasIn) {
+      s.spin = 14;
+      s.flash = 0.35;
+      this.events.push({ type: "spinner", score: 250, x: s.x, y: s.y });
+    }
+    s.wasIn = inside;
   }
 
   collideFlippers() {

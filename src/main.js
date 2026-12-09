@@ -107,6 +107,9 @@ function startGame() {
   clearStuck();
   physics.resetBall();
   for (const t of physics.targets) t.lit = false;
+  for (const l of physics.lanes) l.lit = false;
+  physics.spinner.angle = 0;
+  physics.spinner.spin = 0;
   physics.setFlipper("left", false);
   physics.setFlipper("right", false);
   pointers.clear();
@@ -290,7 +293,19 @@ function handleEvents() {
     state.score += ev.score;
     if (ev.type === "bumper") sfx.bumper();
     else if (ev.type === "sling") sfx.sling();
-    else if (ev.type === "target") {
+    else if (ev.type === "post") sfx.post();
+    else if (ev.type === "spinner") sfx.spinner();
+    else if (ev.type === "lane") {
+      sfx.lane();
+      // All three rollover lanes lit -> bonus and reset
+      if (physics.lanes.every((l) => l.lit)) {
+        state.score += 1500;
+        for (const l of physics.lanes) {
+          l.lit = false;
+          l.flash = 0.5;
+        }
+      }
+    } else if (ev.type === "target") {
       sfx.target();
       // All 5 targets lit -> bonus and reset
       if (physics.targets.every((t) => t.lit)) {

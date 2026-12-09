@@ -61,6 +61,15 @@ export const sfx = {
   target() {
     blip(880, 0.1, "square", 0.14, 1320);
   },
+  post() {
+    blip(520, 0.06, "square", 0.11, 820);
+  },
+  lane() {
+    blip(700, 0.11, "square", 0.13, 1050);
+  },
+  spinner() {
+    blip(240, 0.24, "sawtooth", 0.12, 560);
+  },
   launch() {
     blip(160, 0.35, "sawtooth", 0.14, 720);
   },
